@@ -315,6 +315,11 @@
       <div class="filter-row">
         <span class="month-label">Month:</span>
         <select id="rptMonth"></select>
+        <span class="month-label">Style:</span>
+        <select id="rptStyle">
+          <option value="summary">Executive summary (1 page)</option>
+          <option value="full">Full detailed report</option>
+        </select>
         <label style="display:flex;align-items:center;gap:6px;margin:0;font-size:0.8rem;width:auto;">
           <input type="checkbox" id="rptSplitInv" checked style="width:auto;"> Treat Investment separately
         </label>
@@ -768,9 +773,28 @@ Please produce a professional report I can save as a PDF, using exactly these se
 5. Core vs discretionary spend (use my category types) and one-off vs recurring, then 5 specific ways to reduce spending.
 6. What this history implies for my FI corpus, using the multipliers I gave, and how reliable that estimate is.
 Rules: use only the figures provided and double-check the arithmetic. Use a font that supports the ₹ symbol (or write Rs.). Be honest rather than flattering. If you can create files, give me the final report as a downloadable PDF; otherwise give clean formatted text I can paste into a document.`;
+  const RPT_SUMMARY_PROMPT_ALL = `You are my personal finance analyst. Below is my COMPLETE expense history (INR, India) with a month-by-month summary, category tables, my category types, my context, FI reference figures, and automatic data-quality checks.
+Create a ONE-PAGE executive summary that I can read in two minutes. If you can create files, give it to me as a downloadable PDF; otherwise give clean formatted text. Use exactly this layout:
+1. Overall picture: four key numbers shown as cards: total spending (excluding investments), total investments, average monthly spend (complete months only), highest spending month.
+2. Three important findings: one or two lines each, with numbers. Use the like-for-like comparison for the month in progress.
+3. Where the money goes: a simple bar chart of the top categories (excluding investments) and one sentence of explanation.
+4. FI corpus estimate: a small table at 4% (25x), 3.5% (28.5x) and 3% (33x) using the dashboard baseline I gave, plus a one-line warning about how reliable it is.
+5. Recommendations: at most 5, one line each. Include any possible duplicates or misclassified entries I should check.
+6. Conclusion: one or two sentences.
+Strict rules: it must fit on one page, no long paragraphs, no extra sections. Use only the figures provided and double-check the arithmetic. Use a font that supports the ₹ symbol (or write Rs.). Be honest rather than flattering. I can ask for the detailed version afterwards.`;
+  const RPT_SUMMARY_PROMPT = `You are my personal finance analyst. Below is my expense data for one month (INR, India), with my notes, category types, context, FI reference figures and automatic data-quality checks.
+Create a ONE-PAGE executive summary that I can read in two minutes. If you can create files, give it to me as a downloadable PDF; otherwise give clean formatted text. Use exactly this layout:
+1. Overall picture: four key numbers shown as cards: total spending (excluding investments), change vs previous month (use the like-for-like figure if provided), daily average, top category.
+2. Three important findings: one or two lines each, with numbers, using my notes to explain what changed.
+3. Where the money goes: a simple bar chart of the top categories (excluding investments) and one sentence of explanation.
+4. FI impact: one line on what this month implies for my FI corpus at 28.5x, with a short reliability warning.
+5. Recommendations: at most 5, one line each. Include any possible duplicates or unclear entries I should check.
+6. Conclusion: one or two sentences.
+Strict rules: it must fit on one page, no long paragraphs, no extra sections. Use only the figures provided and double-check the arithmetic. Use a font that supports the ₹ symbol (or write Rs.). Be honest rather than flattering. I can ask for the detailed version afterwards.`;
+  const rptStyle = () => $('rptStyle').value;
   const rptMode = () => $('rptMonth').value==='all' ? 'all' : 'month';
-  const rptKeyName = () => rptMode()==='all' ? 'ledgerReportPromptAll' : 'ledgerReportPrompt';
-  const rptDefault = () => rptMode()==='all' ? RPT_DEFAULT_PROMPT_ALL : RPT_DEFAULT_PROMPT;
+  const rptKeyName = () => (rptMode()==='all' ? 'ledgerReportPromptAll' : 'ledgerReportPrompt') + (rptStyle()==='summary' ? 'Summary' : '');
+  const rptDefault = () => rptStyle()==='summary' ? (rptMode()==='all' ? RPT_SUMMARY_PROMPT_ALL : RPT_SUMMARY_PROMPT) : (rptMode()==='all' ? RPT_DEFAULT_PROMPT_ALL : RPT_DEFAULT_PROMPT);
   function rptPrompt(){ return localStorage.getItem(rptKeyName()) || rptDefault(); }
 
   /* ---- category types (browser-only setting; never written to the Sheet) ---- */
@@ -841,6 +865,7 @@ Rules: use only the figures provided and double-check the arithmetic. Use a font
     const months = getMonthsList(), cur = sel.value;
     sel.innerHTML = (months.length ? '<option value="all">All months (full history)</option>' : '') + months.map(m=>`<option value="${m}">${monthLabel(m)}</option>`).join('');
     sel.value = (cur==='all' || months.includes(cur)) ? cur : (months[0] || '');
+    if(!$('rptPrompt').dataset.init){ $('rptStyle').value = localStorage.getItem('ledgerReportStyle') || 'summary'; $('rptPrompt').dataset.init = '1'; $('rptPrompt').value = ''; }
     if(!$('rptPrompt').value) $('rptPrompt').value = rptPrompt();
     if(!$('rptContext').value) $('rptContext').value = localStorage.getItem('ledgerReportContext') || '';
   }
@@ -1028,6 +1053,7 @@ Rules: use only the figures provided and double-check the arithmetic. Use a font
   function refreshReportPreview(){ if($('rptPreview')) $('rptPreview').value = buildReport(); }
   $('rptSplitInv').addEventListener('change', refreshReportPreview);
   $('rptMonth').addEventListener('change', ()=>{ $('rptPrompt').value = rptPrompt(); refreshReportPreview(); });
+  $('rptStyle').addEventListener('change', ()=>{ localStorage.setItem('ledgerReportStyle', $('rptStyle').value); $('rptPrompt').value = rptPrompt(); refreshReportPreview(); });
   $('rptPrompt').addEventListener('input', ()=>{ localStorage.setItem(rptKeyName(), $('rptPrompt').value); refreshReportPreview(); });
   $('rptContext').addEventListener('input', ()=>{ localStorage.setItem('ledgerReportContext', $('rptContext').value); refreshReportPreview(); });
   $('rptReset').addEventListener('click', ()=>{ localStorage.removeItem(rptKeyName()); $('rptPrompt').value = rptDefault(); refreshReportPreview(); });
