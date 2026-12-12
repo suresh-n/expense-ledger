@@ -298,6 +298,29 @@
         <div class="chart-box"><canvas id="pmChart"></canvas></div>
       </div>
     </div>
+
+    <div class="panel" style="margin-top:18px;" id="reportPanel">
+      <div class="eyebrow">AI report</div>
+      <h2>Export month for AI analysis</h2>
+      <div class="filter-row">
+        <span class="month-label">Month:</span>
+        <select id="rptMonth"></select>
+        <label style="display:flex;align-items:center;gap:6px;margin:0;font-size:0.8rem;width:auto;">
+          <input type="checkbox" id="rptSplitInv" checked style="width:auto;"> Treat Investment separately
+        </label>
+      </div>
+      <label style="margin-top:10px;">Prompt (editable, saved in this browser)</label>
+      <textarea id="rptPrompt" rows="6"></textarea>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;">
+        <button class="btn btn-primary" id="rptCopy">Copy for AI</button>
+        <button class="btn btn-ghost" id="rptDownload">Download .md</button>
+        <button class="btn btn-ghost" id="rptReset">Reset prompt</button>
+        <span id="rptStatus" class="helptext" style="align-self:center;margin:0;"></span>
+      </div>
+      <label style="margin-top:12px;">Preview (exactly what gets copied)</label>
+      <textarea id="rptPreview" rows="12" readonly style="font-family:'IBM Plex Mono',monospace;font-size:0.75rem;"></textarea>
+      <div class="helptext">Paste into ChatGPT, Claude, Gemini etc. Includes every entry with its note. Check the preview before sharing, as it leaves this app.</div>
+    </div>
   </div>
 
   <!-- SETTINGS TAB -->
@@ -704,6 +727,8 @@ function doGet(e) {
     populateMonthFilter();
     populateCatFilterLedger();
     populateDashMonthFilter();
+    populateRptMonth();
+    refreshReportPreview();
     renderTable();
     renderStats();
     renderFI();
@@ -717,6 +742,142 @@ function doGet(e) {
     const blob = new Blob([csv], {type:'text/csv'});
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob); a.download = 'ledger-export.csv'; a.click();
+  });
+
+
+  /* ===== AI monthly report export ===== */
+  const RPT_DEFAULT_PROMPT = `You are my personal finance analyst. Below is my expense data for one month (INR, India), with my own notes on each entry.
+Please give me a monthly report with:
+1. Summary: total spend, change vs previous month, and daily average.
+2. Category analysis: what grew or shrank vs last month and why, using my notes.
+3. Unusual or one-off expenses, and anything that looks like a possible duplicate or miscategorised entry.
+4. Recurring vs discretionary spend, and 3 to 5 specific, practical ways to cut spending.
+5. What this month implies for my FI (financial independence) corpus estimate.
+Be concise, use tables where useful, and be honest rather than flattering.`;
+  const RPT_DEFAULT_PROMPT_ALL = `You are my personal finance analyst. Below is my COMPLETE expense history (INR, India), with a month-by-month summary, a category-by-month table, and every entry with my notes.
+Please produce a professional report I can save as a PDF, with:
+1. Executive summary: overall trend, average monthly spend, and the 3 most important findings.
+2. Month-by-month table showing whether spending increased or decreased each month (amount and %), with a simple chart if you can.
+3. Category trends: which categories are rising, falling or stable, and what drove the changes (use my notes).
+4. Anomalies: one-off large expenses, possible duplicates, miscategorised entries. Months with very few entries may mean incomplete tracking, so do not treat those as real drops, and flag them instead.
+5. Recurring vs discretionary spend, and 5 specific ways to reduce spending.
+6. What this history implies for my FI corpus target, and how reliable that estimate is.
+Do the arithmetic carefully and show totals. Be honest rather than flattering. If you can create files, give me the final report as a downloadable PDF; otherwise give clean formatted text I can paste into a document.`;
+  const rptMode = () => $('rptMonth').value==='all' ? 'all' : 'month';
+  const rptKeyName = () => rptMode()==='all' ? 'ledgerReportPromptAll' : 'ledgerReportPrompt';
+  const rptDefault = () => rptMode()==='all' ? RPT_DEFAULT_PROMPT_ALL : RPT_DEFAULT_PROMPT;
+  function rptPrompt(){ return localStorage.getItem(rptKeyName()) || rptDefault(); }
+  function populateRptMonth(){
+    const sel = $('rptMonth'); if(!sel) return;
+    const months = getMonthsList(), cur = sel.value;
+    sel.innerHTML = (months.length ? '<option value="all">All months (full history)</option>' : '') + months.map(m=>`<option value="${m}">${monthLabel(m)}</option>`).join('');
+    sel.value = (cur==='all' || months.includes(cur)) ? cur : (months[0] || '');
+    if(!$('rptPrompt').value) $('rptPrompt').value = rptPrompt();
+  }
+  function prevMonthKey(key){ const [y,m]=key.split('-').map(Number); return ymLocal(new Date(y,m-2,1)); }
+  function sumBy(list, f){ const o={}; list.forEach(e=>{ const k=f(e); o[k]=(o[k]||0)+e.amount; }); return o; }
+  const tot = l => l.reduce((s,e)=>s+e.amount,0);
+  const cell = v => String(v==null?'':v).replace(/\|/g,'/').replace(/\s+/g,' ').trim();
+  function buildReport(){
+    const key = $('rptMonth').value; if(!key) return '';
+    if(key==='all') return buildFullReport();
+    const split = $('rptSplitInv').checked;
+    const all = allEntries();
+    const cur = all.filter(e=>monthKey(e.date)===key).sort((a,b)=>a.date.localeCompare(b.date));
+    const pk = prevMonthKey(key);
+    const prev = all.filter(e=>monthKey(e.date)===pk);
+    const isInv = e => e.category==='Investment';
+    const exp = split ? cur.filter(e=>!isInv(e)) : cur;
+    const pexp = split ? prev.filter(e=>!isInv(e)) : prev;
+    const [y,m] = key.split('-').map(Number);
+    const days = new Date(y,m,0).getDate();
+    const isCurMonth = key===ymLocal(new Date());
+    const daysElapsed = isCurMonth ? new Date().getDate() : days;
+    const L = [];
+    L.push($('rptPrompt').value.trim(), '', '---', '', `# Expense data: ${monthLabel(key)}`, '');
+    L.push('## Summary');
+    L.push(`- Entries: ${cur.length}${isCurMonth ? ` (month in progress, day ${daysElapsed} of ${days})` : ''}`);
+    L.push(`- ${split?'Spending excluding investments':'Total outflow'}: ${fmt(tot(exp))}`);
+    if(split) L.push(`- Investments (not counted as spending): ${fmt(tot(cur.filter(isInv)))}`);
+    L.push(`- Previous month (${monthLabel(pk)}): ${prev.length ? fmt(tot(pexp)) : 'no data'}`);
+    if(prev.length && tot(pexp)>0){ const d=tot(exp)-tot(pexp); L.push(`- Change vs previous month: ${d>=0?'+':'-'}${fmt(Math.abs(d))} (${(d/tot(pexp)*100).toFixed(1)}%)`); }
+    L.push(`- Daily average: ${fmt(tot(exp)/Math.max(1,daysElapsed))}`);
+    const months = [...new Set(all.map(e=>monthKey(e.date)))];
+    const allExp = split ? all.filter(e=>!isInv(e)) : all;
+    L.push(`- Average monthly ${split?'spend (excl. investments)':'outflow'} across ${months.length} tracked months: ${fmt(tot(allExp)/Math.max(1,months.length))}`);
+    L.push('');
+    L.push('## By category (this month vs previous)');
+    L.push('| Category | This month | % of total | Previous month |','|---|---:|---:|---:|');
+    const c1=sumBy(cur,e=>e.category), c0=sumBy(prev,e=>e.category), T=tot(cur)||1;
+    Object.entries(c1).sort((a,b)=>b[1]-a[1]).forEach(([c,v])=>L.push(`| ${cell(c)} | ${fmt(v)} | ${(v/T*100).toFixed(1)}% | ${c0[c]!=null?fmt(c0[c]):'-'} |`));
+    Object.keys(c0).filter(c=>!(c in c1)).forEach(c=>L.push(`| ${cell(c)} | ${fmt(0)} | 0% | ${fmt(c0[c])} |`));
+    L.push('', '## By payment method', '| Method | Amount |', '|---|---:|');
+    Object.entries(sumBy(cur,e=>e.paymethod)).sort((a,b)=>b[1]-a[1]).forEach(([k,v])=>L.push(`| ${cell(k)} | ${fmt(v)} |`));
+    L.push('', '## Top 5 largest entries', '| Date | Category | Note | Amount |', '|---|---|---|---:|');
+    [...exp].sort((a,b)=>b.amount-a.amount).slice(0,5).forEach(e=>L.push(`| ${e.date} | ${cell(e.category)} | ${cell(e.note)||'-'} | ${fmt(e.amount)} |`));
+    L.push('', '## All entries', '| Date | Category | Paid via | Note | Amount |', '|---|---|---|---|---:|');
+    cur.forEach(e=>L.push(`| ${e.date} | ${cell(e.category)} | ${cell(e.paymethod)} | ${cell(e.note)||'-'} | ${fmt(e.amount)} |`));
+    return L.join('\n');
+  }
+  function buildFullReport(){
+    const split = $('rptSplitInv').checked;
+    const all = allEntries().slice().sort((a,b)=>a.date.localeCompare(b.date));
+    if(!all.length) return '';
+    const isInv = e => e.category==='Investment';
+    const months = [...new Set(all.map(e=>monthKey(e.date)))].sort();
+    const nowKey = ymLocal(new Date());
+    const spendOf = l => split ? tot(l.filter(e=>!isInv(e))) : tot(l);
+    const L = [];
+    L.push($('rptPrompt').value.trim(), '', '---', '', `# Complete expense history: ${monthLabel(months[0])} to ${monthLabel(months[months.length-1])}`, '');
+    L.push('## Overview');
+    L.push(`- Months with data: ${months.length}, total entries: ${all.length}`);
+    L.push(`- ${split?'Total spending excluding investments':'Total outflow'}: ${fmt(spendOf(all))}`);
+    if(split) L.push(`- Total investments (not counted as spending): ${fmt(tot(all.filter(isInv)))}`);
+    L.push(`- Average per month with data: ${fmt(spendOf(all)/months.length)}`);
+    if(months.includes(nowKey)) L.push(`- Note: ${monthLabel(nowKey)} is still in progress (day ${new Date().getDate()}), so it is not a full month.`);
+    L.push('', '## Month by month', `| Month | Entries | ${split?'Spending (excl. investment)':'Total outflow'} | ${split?'Investments | ':''}Change vs previous month | Daily avg |`, `|---|---:|---:|${split?'---:|':''}---:|---:|`);
+    let prevSpend = null;
+    months.forEach(k=>{
+      const l = all.filter(e=>monthKey(e.date)===k), sp = spendOf(l);
+      const [y,m]=k.split('-').map(Number);
+      const d = k===nowKey ? new Date().getDate() : new Date(y,m,0).getDate();
+      let chg = '-';
+      if(prevSpend!=null && prevSpend>0){ const df=sp-prevSpend; chg = `${df>=0?'+':'-'}${fmt(Math.abs(df))} (${(df/prevSpend*100).toFixed(1)}%)`; }
+      L.push(`| ${monthLabel(k)}${k===nowKey?' (in progress)':''} | ${l.length} | ${fmt(sp)} | ${split?fmt(tot(l.filter(isInv)))+' | ':''}${chg} | ${fmt(sp/Math.max(1,d))} |`);
+      prevSpend = sp;
+    });
+    const catList = [...new Set((split?all.filter(e=>!isInv(e)):all).map(e=>e.category))];
+    const byCatTotal = sumBy(split?all.filter(e=>!isInv(e)):all, e=>e.category);
+    catList.sort((a,b)=>byCatTotal[b]-byCatTotal[a]);
+    L.push('', `## Category by month${split?' (excluding Investment)':''}`, `| Category | ${months.map(monthLabel).join(' | ')} | Total |`, `|---|${months.map(()=>'---:').join('|')}|---:|`);
+    catList.forEach(c=>{
+      const row = months.map(k=>tot(all.filter(e=>monthKey(e.date)===k && e.category===c)));
+      L.push(`| ${cell(c)} | ${row.map(v=>v?fmt(v):'-').join(' | ')} | ${fmt(byCatTotal[c])} |`);
+    });
+    L.push('', '## Payment method (all time)', '| Method | Amount |', '|---|---:|');
+    Object.entries(sumBy(all,e=>e.paymethod)).sort((a,b)=>b[1]-a[1]).forEach(([k,v])=>L.push(`| ${cell(k)} | ${fmt(v)} |`));
+    L.push('', '## Top 10 largest entries (excluding investments)', '| Date | Category | Note | Amount |', '|---|---|---|---:|');
+    all.filter(e=>!isInv(e)).sort((a,b)=>b.amount-a.amount).slice(0,10).forEach(e=>L.push(`| ${e.date} | ${cell(e.category)} | ${cell(e.note)||'-'} | ${fmt(e.amount)} |`));
+    L.push('', '## All entries', '| Date | Category | Paid via | Note | Amount |', '|---|---|---|---|---:|');
+    all.forEach(e=>L.push(`| ${e.date} | ${cell(e.category)} | ${cell(e.paymethod)} | ${cell(e.note)||'-'} | ${fmt(e.amount)} |`));
+    return L.join('\n');
+  }
+  function refreshReportPreview(){ if($('rptPreview')) $('rptPreview').value = buildReport(); }
+  $('rptSplitInv').addEventListener('change', refreshReportPreview);
+  $('rptMonth').addEventListener('change', ()=>{ $('rptPrompt').value = rptPrompt(); refreshReportPreview(); });
+  $('rptPrompt').addEventListener('input', ()=>{ localStorage.setItem(rptKeyName(), $('rptPrompt').value); refreshReportPreview(); });
+  $('rptReset').addEventListener('click', ()=>{ localStorage.removeItem(rptKeyName()); $('rptPrompt').value = rptDefault(); refreshReportPreview(); });
+  function rptFlash(t){ $('rptStatus').textContent=t; setTimeout(()=>{$('rptStatus').textContent='';},2500); }
+  $('rptCopy').addEventListener('click', async ()=>{
+    const txt = buildReport(); if(!txt){ rptFlash('No data for this month'); return; }
+    try{ await navigator.clipboard.writeText(txt); rptFlash('Copied. Paste it into your AI.'); }
+    catch(e){ $('rptPreview').select(); document.execCommand('copy'); rptFlash('Copied.'); }
+  });
+  $('rptDownload').addEventListener('click', ()=>{
+    const txt = buildReport(); if(!txt) return;
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([txt],{type:'text/markdown'}));
+    a.download = `ledger-report-${$('rptMonth').value}.md`; a.click();
   });
 
   /* ===== Quick-add chat ===== */
